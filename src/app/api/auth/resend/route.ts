@@ -1,0 +1,55 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+
+const resendSchema = z.object({
+  email: z.string().trim().email(),
+});
+
+export async function POST(req: NextRequest) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const rl = checkRateLimit(`resend:${ip}`, 5, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many resend requests. Please wait a minute." },
+      { status: 429 }
+    );
+  }
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json(
+      { error: "Email verification is only used in Supabase mode." },
+      { status: 400 }
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+
+  const parsed = resendSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Valid email required" }, { status: 400 });
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const origin = req.nextUrl.origin || getAppUrl();
+  const { error } = await supabase.auth.resend({
+    type: "signup",
+    email: parsed.data.email.toLowerCase(),
+    options: {
+      emailRedirectTo: `${origin}/auth/callback?next=/dashboard`,
+    },
+  });
+
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+
+  return NextResponse.json({ ok: true });
+}

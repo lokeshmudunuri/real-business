@@ -6,6 +6,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getLocalDb, newUuid } from "@/lib/db/local-sqlite";
 import { syncGoogleWalletObject } from "@/domains/wallet_integrations";
 import { logEvent } from "@/lib/logger";
+import { scopedIdempotencyKey } from "@/lib/security/idempotency";
 
 const NO_STORE = { "Cache-Control": "no-store, no-cache, must-revalidate" };
 
@@ -30,6 +31,9 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
+  // Scope the client key to this reward + operation so a key already used for
+  // a stamp (or another reward) cannot turn a redemption into a silent no-op.
+  const scopedKey = scopedIdempotencyKey("redeem", rewardId, idempotencyKey);
 
   if (!isSupabaseConfigured()) {
     const db = getLocalDb();
@@ -39,7 +43,7 @@ export async function POST(req: NextRequest) {
         .prepare(
           "SELECT id FROM loyalty_transactions WHERE business_id = ? AND idempotency_key = ? LIMIT 1"
         )
-        .get(businessId, idempotencyKey) as { id: string } | undefined;
+        .get(businessId, scopedKey) as { id: string } | undefined;
 
       if (existingTx) {
         const existingRedemption = db
@@ -146,7 +150,7 @@ export async function POST(req: NextRequest) {
         auth.membership.userId,
         stampsDelta,
         pointsDelta,
-        idempotencyKey,
+        scopedKey,
         `Redeemed: ${reward.title}`
       );
 
@@ -197,7 +201,7 @@ export async function POST(req: NextRequest) {
     p_business_id: businessId,
     p_reward_id: rewardId,
     p_staff_user_id: auth.membership.userId,
-    p_idempotency_key: idempotencyKey,
+    p_idempotency_key: scopedKey,
   });
 
   if (error || !data || !Array.isArray(data) || data.length === 0) {

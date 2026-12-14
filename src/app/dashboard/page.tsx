@@ -185,6 +185,7 @@ export default function DashboardPage() {
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch when the active business changes
     if (businessId) loadDashboard(businessId, search);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessId]);
@@ -220,9 +221,14 @@ export default function DashboardPage() {
       }),
     });
     if (res.ok) {
+      const j = await res.json();
       setInviteEmail("");
       setInviteName("");
-      setStatusMessage("Staff invitation sent.");
+      setStatusMessage(
+        j?.temporaryPassword
+          ? `Staff member added. Share this temporary password securely: ${j.temporaryPassword}`
+          : "Staff invitation sent."
+      );
       await loadDashboard(businessId, search);
     } else {
       const j = await res.json();

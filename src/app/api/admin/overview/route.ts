@@ -14,7 +14,15 @@ export async function GET() {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
     const admins = getAdminEmails();
-    if (admins.length > 0 && !admins.includes(session.email.toLowerCase())) {
+    // Fail closed: an empty allowlist must not turn every signed-in user into
+    // a platform admin.
+    if (admins.length === 0) {
+      return NextResponse.json(
+        { error: "Platform admin access is not configured." },
+        { status: 503 }
+      );
+    }
+    if (!admins.includes(session.email.toLowerCase())) {
       return NextResponse.json({ error: "Platform admin access required" }, { status: 403 });
     }
 
@@ -25,6 +33,9 @@ export async function GET() {
       )
       .all();
 
+    const totalBusinesses = (
+      db.prepare("SELECT COUNT(*) as c FROM businesses").get() as { c: number }
+    ).c;
     const totalCustomers = (
       db.prepare("SELECT COUNT(*) as c FROM customers").get() as { c: number }
     ).c;
@@ -40,7 +51,7 @@ export async function GET() {
 
     return NextResponse.json({
       stats: {
-        totalBusinesses: businesses.length,
+        totalBusinesses,
         totalCustomers,
         totalCards,
         totalTransactions,
@@ -67,6 +78,7 @@ export async function GET() {
   const admin = createSupabaseAdminClient();
   const [
     { data: businesses },
+    { count: totalBusinesses },
     { count: totalCustomers },
     { count: totalCards },
     { count: totalTransactions },
@@ -77,15 +89,20 @@ export async function GET() {
       .select("id, slug, name, category, timezone, status, created_at")
       .order("created_at", { ascending: false })
       .limit(100),
-    admin.from("customers").select("*", { count: "exact", head: true }),
-    admin.from("customer_cards").select("*", { count: "exact", head: true }),
-    admin.from("loyalty_transactions").select("*", { count: "exact", head: true }),
-    admin.from("redemptions").select("*", { count: "exact", head: true }),
+    // Exact count is cheap for the (small) business table. The larger tables
+    // use `estimated` so the admin page does not full-scan them on every load.
+    admin.from("businesses").select("*", { count: "exact", head: true }),
+    admin.from("customers").select("*", { count: "estimated", head: true }),
+    admin.from("customer_cards").select("*", { count: "estimated", head: true }),
+    admin
+      .from("loyalty_transactions")
+      .select("*", { count: "estimated", head: true }),
+    admin.from("redemptions").select("*", { count: "estimated", head: true }),
   ]);
 
   return NextResponse.json({
     stats: {
-      totalBusinesses: businesses?.length ?? 0,
+      totalBusinesses: totalBusinesses ?? businesses?.length ?? 0,
       totalCustomers: totalCustomers ?? 0,
       totalCards: totalCards ?? 0,
       totalTransactions: totalTransactions ?? 0,

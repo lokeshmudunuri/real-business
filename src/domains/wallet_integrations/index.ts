@@ -13,15 +13,16 @@ export interface WalletIntegrationStatus {
 }
 
 export function getWalletIntegrationStatus(): WalletIntegrationStatus {
-  const appleConfigured = isAppleWalletConfigured();
   const googleConfigured = isGoogleWalletConfigured();
 
   return {
     apple: {
-      configured: appleConfigured,
-      reason: appleConfigured
-        ? null
-        : "Apple Wallet certificates (APPLE_WALLET_PASS_TYPE_ID, TEAM_ID, CERT_PEM_BASE64, KEY_PEM_BASE64, WWDR_PEM_BASE64) are not configured.",
+      // The repository can build the PassKit JSON payload, but it does not yet
+      // sign a .pkpass archive (PKCS#7 + manifest). Until that ships, never
+      // advertise an Apple Wallet button that would download an unusable file.
+      configured: false,
+      reason:
+        "Apple Wallet is not available in this release. Use the web card or bookmark it to your home screen.",
     },
     google: {
       configured: googleConfigured,

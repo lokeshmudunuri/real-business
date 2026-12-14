@@ -68,6 +68,7 @@ function BusinessHubContent() {
   useEffect(() => {
     try {
       const stored = localStorage.getItem(`sc_card_${params.publicCode}`);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time hydration from localStorage
       if (stored) setSavedCardToken(stored);
     } catch {
       // ignore

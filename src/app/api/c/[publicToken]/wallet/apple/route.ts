@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
-import { getAppUrl, isAppleWalletConfigured, isSupabaseConfigured } from "@/lib/env";
+import { getPublicOrigin } from "@/lib/http/public-origin";
+import { isAppleWalletConfigured, isSupabaseConfigured } from "@/lib/env";
 import { generateAppleWalletPass } from "@/domains/wallet_integrations";
 import { createSignedQrToken } from "@/lib/security/qr-token";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -134,7 +135,7 @@ export async function POST(
     );
   }
 
-  const origin = req.nextUrl.origin || getAppUrl();
+  const origin = getPublicOrigin(req);
   const pass = await generateAppleWalletPass({
     serialNumber,
     authToken,

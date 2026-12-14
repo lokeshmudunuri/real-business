@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
-import { getAppUrl, isGoogleWalletConfigured, isSupabaseConfigured } from "@/lib/env";
+import { getPublicOrigin } from "@/lib/http/public-origin";
+import { isGoogleWalletConfigured, isSupabaseConfigured } from "@/lib/env";
 import { createGoogleWalletSaveUrl } from "@/domains/wallet_integrations";
 import { createSignedQrToken } from "@/lib/security/qr-token";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -115,7 +116,7 @@ export async function POST(
     cardCode: cardData.cardCode,
   });
 
-  const origin = req.nextUrl.origin || getAppUrl();
+  const origin = getPublicOrigin(req);
   let location: { latitude: number; longitude: number } | null = null;
   if (isSupabaseConfigured()) {
     const admin = createSupabaseAdminClient();

@@ -18,6 +18,7 @@ export function CookieConsent({
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- SSR-safe mounted flag
     setMounted(true);
     try {
       const saved = localStorage.getItem(CONSENT_KEY);

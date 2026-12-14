@@ -186,9 +186,7 @@ export async function GET(
   const [
     { data: business },
     { data: location },
-    { count: customersCount },
-    { count: redemptionsCount },
-    { data: stampTotals },
+    { data: metricsRows },
     { data: recentActivity },
     { data: program },
     { data: template },
@@ -208,19 +206,8 @@ export async function GET(
       .eq("is_primary", true)
       .limit(1)
       .maybeSingle(),
-    admin
-      .from("customers")
-      .select("*", { count: "exact", head: true })
-      .eq("business_id", businessId),
-    admin
-      .from("redemptions")
-      .select("*", { count: "exact", head: true })
-      .eq("business_id", businessId),
-    admin
-      .from("loyalty_transactions")
-      .select("stamps_delta")
-      .eq("business_id", businessId)
-      .gt("stamps_delta", 0),
+    // Aggregate in Postgres instead of transferring every transaction row.
+    admin.rpc("business_dashboard_metrics", { p_business_id: businessId }),
     admin
       .from("loyalty_transactions")
       .select(
@@ -250,6 +237,49 @@ export async function GET(
       .order("created_at", { ascending: true }),
   ]);
 
+  const metrics =
+    Array.isArray(metricsRows) && metricsRows[0]
+      ? (metricsRows[0] as {
+          total_customers: number | string;
+          total_stamps_awarded: number | string;
+          total_rewards_redeemed: number | string;
+        })
+      : null;
+
+  let customersCount = Number(metrics?.total_customers ?? 0);
+  let totalStampsAwarded = Number(metrics?.total_stamps_awarded ?? 0);
+  let redemptionsCount = Number(metrics?.total_rewards_redeemed ?? 0);
+
+  // Fallback for databases that have not applied
+  // 202612130001_qr_storage_and_scaling.sql yet.
+  if (!metrics) {
+    const [
+      { count: customersFallback },
+      { count: redemptionsFallback },
+      { data: stampTotals },
+    ] = await Promise.all([
+      admin
+        .from("customers")
+        .select("*", { count: "exact", head: true })
+        .eq("business_id", businessId),
+      admin
+        .from("redemptions")
+        .select("*", { count: "exact", head: true })
+        .eq("business_id", businessId),
+      admin
+        .from("loyalty_transactions")
+        .select("stamps_delta")
+        .eq("business_id", businessId)
+        .gt("stamps_delta", 0),
+    ]);
+    customersCount = customersFallback ?? 0;
+    redemptionsCount = redemptionsFallback ?? 0;
+    totalStampsAwarded = (stampTotals ?? []).reduce(
+      (sum, row) => sum + (row.stamps_delta || 0),
+      0
+    );
+  }
+
   let customerQuery = admin
     .from("customer_cards")
     .select(
@@ -267,20 +297,15 @@ export async function GET(
 
   const { data: customers } = await customerQuery;
 
-  const totalStampsAwarded = (stampTotals ?? []).reduce(
-    (sum, row) => sum + (row.stamps_delta || 0),
-    0
-  );
-
   return NextResponse.json(
     {
       membership: auth.membership,
       business,
       location: location ?? null,
       metrics: {
-        totalCustomers: customersCount ?? 0,
+        totalCustomers: customersCount,
         totalStampsAwarded,
-        totalRewardsRedeemed: redemptionsCount ?? 0,
+        totalRewardsRedeemed: redemptionsCount,
       },
       recentActivity: recentActivity ?? [],
       customers: customers ?? [],

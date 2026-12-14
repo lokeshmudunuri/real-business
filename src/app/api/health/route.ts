@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
 import {
-  isAppleWalletConfigured,
   isGoogleWalletConfigured,
   isSupabaseConfigured,
 } from "@/lib/env";
@@ -23,7 +22,8 @@ export async function GET() {
 
   const integrations = {
     googleWallet: isGoogleWalletConfigured() ? "configured" : "not_configured",
-    appleWallet: isAppleWalletConfigured() ? "configured" : "not_configured",
+    // PassKit JSON can be built, but a signed .pkpass archive cannot yet.
+    appleWallet: "not_implemented",
     umamiAnalytics: process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID
       ? "configured"
       : "not_configured",

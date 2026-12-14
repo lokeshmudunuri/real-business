@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import QRCode from "qrcode";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSignedQrToken } from "@/lib/security/qr-token";
@@ -7,9 +9,17 @@ import { getWalletIntegrationStatus } from "@/domains/wallet_integrations";
 import { getLocalDb } from "@/lib/db/local-sqlite";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ publicToken: string }> }
 ) {
+  const rl = await checkRateLimit(`card:${getClientIp(req)}`, 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please try again in a minute." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
+
   const { publicToken } = await context.params;
   if (!publicToken || publicToken.length < 16) {
     return NextResponse.json({ error: "Invalid card token" }, { status: 400 });

@@ -1,19 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
-import QRCode from "qrcode";
 import { signupSchema } from "@/domains/identity/schema";
 import {
   DEFAULT_CARD_CONFIG,
   categoryDefaultIcon,
 } from "@/domains/card_templates/schema";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
+import { isSupabaseConfigured } from "@/lib/env";
 import { getLocalDb, hashPassword, newUuid } from "@/lib/db/local-sqlite";
 import { createSessionToken, LOCAL_SESSION_COOKIE } from "@/lib/auth/session";
 import { createSignedQrToken } from "@/lib/security/qr-token";
 import { logEvent } from "@/lib/logger";
+import { getPublicOrigin } from "@/lib/http/public-origin";
+import { ensureQrAsset } from "@/lib/qr/asset-store";
 
 function slugifyBusinessName(name: string): string {
   const base = name
@@ -25,9 +27,41 @@ function slugifyBusinessName(name: string): string {
   return `${base || "business"}-${suffix}`;
 }
 
+function mapSignupAuthError(rawMessage: string): {
+  message: string;
+  status: number;
+  retryAfter?: number;
+} {
+  const msg = rawMessage.toLowerCase();
+  if (msg.includes("rate limit") || msg.includes("too many")) {
+    return {
+      message:
+        "Account emails are temporarily unavailable because the email service limit was reached. Please try again in a little while.",
+      status: 503,
+      retryAfter: 300,
+    };
+  }
+  if (msg.includes("already") || msg.includes("registered")) {
+    return { message: "An account with this email already exists.", status: 409 };
+  }
+  if (msg.includes("email") && (msg.includes("invalid") || msg.includes("valid"))) {
+    return {
+      message: "Please use a valid, deliverable email address.",
+      status: 400,
+    };
+  }
+  if (msg.includes("password")) {
+    return {
+      message: "Please choose a stronger password (at least 8 characters).",
+      status: 400,
+    };
+  }
+  return { message: "Could not create your account. Please try again.", status: 400 };
+}
+
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const rl = checkRateLimit(`signup:${ip}`, 10, 60_000);
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`signup:${ip}`, 10, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: { message: "Too many signup attempts. Please wait a minute." } },
@@ -192,17 +226,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const origin = req.nextUrl.origin || getAppUrl();
+    const origin = getPublicOrigin(req);
     const enrollToken = createSignedQrToken({
       kind: "enroll",
       businessId,
       programId,
     });
     const enrollUrl = `${origin}/enroll?token=${encodeURIComponent(enrollToken)}`;
-    const qrDataUrl = await QRCode.toDataURL(enrollUrl, {
-      width: 320,
-      margin: 2,
-      errorCorrectionLevel: "M",
+    const qr = await ensureQrAsset({
+      businessId,
+      kind: "enrollment",
+      referenceId: programId,
+      targetUrl: enrollUrl,
+      reuseStoredTarget: () => false,
     });
 
     const res = NextResponse.json(
@@ -212,8 +248,9 @@ export async function POST(req: NextRequest) {
         businessSlug: slug,
         email: normalizedEmail,
         verificationRequired: false,
-        enrollUrl,
-        qrDataUrl,
+        enrollUrl: qr.targetUrl,
+        qrUrl: qr.publicUrl,
+        qrDataUrl: qr.publicUrl,
       },
       { status: 201 }
     );
@@ -231,7 +268,7 @@ export async function POST(req: NextRequest) {
 
   // Supabase mode: use auth.signUp so Supabase natively dispatches verification email (or returns session if Confirm Email is off)
   const supabase = await createSupabaseServerClient();
-  const origin = req.nextUrl.origin || getAppUrl();
+  const origin = getPublicOrigin(req);
   const { data: signUpData, error: authError } = await supabase.auth.signUp({
     email: normalizedEmail,
     password: data.password,
@@ -245,18 +282,21 @@ export async function POST(req: NextRequest) {
 
   if (authError || !signUpData.user) {
     const msg = authError?.message || "Could not create account";
-    const isEmailTaken = msg.toLowerCase().includes("already");
+    const mapped = mapSignupAuthError(msg);
     logEvent("warn", "signup.supabase_auth_failed", { message: msg });
     return NextResponse.json(
       {
         error: {
-          field: isEmailTaken ? "email" : undefined,
-          message: isEmailTaken
-            ? "An account with this email already exists."
-            : msg,
+          field: mapped.status === 409 ? "email" : undefined,
+          message: mapped.message,
         },
       },
-      { status: isEmailTaken ? 409 : 400 }
+      {
+        status: mapped.status,
+        ...(mapped.retryAfter
+          ? { headers: { "Retry-After": String(mapped.retryAfter) } }
+          : {}),
+      }
     );
   }
 
@@ -288,7 +328,7 @@ export async function POST(req: NextRequest) {
       category: data.category,
       timezone: data.timezone,
       whatsapp: data.whatsapp || null,
-      status: "onboarding",
+      status: "active",
     })
     .select("id, slug, name")
     .single();
@@ -335,12 +375,29 @@ export async function POST(req: NextRequest) {
   }
 
   const publicQrCode = randomBytes(12).toString("base64url");
-  await admin.from("business_qr_codes").insert({
-    business_id: business.id,
-    public_code: publicQrCode,
-    status: "active",
-    created_by: userId,
-  });
+  const { data: qrRow, error: qrError } = await admin
+    .from("business_qr_codes")
+    .insert({
+      business_id: business.id,
+      public_code: publicQrCode,
+      status: "active",
+      created_by: userId,
+    })
+    .select("id")
+    .single();
+
+  if (qrError || !qrRow) {
+    logEvent("error", "signup.qr_code_insert_failed", {
+      code: qrError?.code,
+      message: qrError?.message,
+    });
+    await admin.from("businesses").delete().eq("id", business.id);
+    await admin.auth.admin.deleteUser(userId);
+    return NextResponse.json(
+      { error: { message: "Failed to provision the business QR code." } },
+      { status: 500 }
+    );
+  }
 
   const { data: program, error: progError } = await admin
     .from("loyalty_programs")
@@ -359,14 +416,38 @@ export async function POST(req: NextRequest) {
     .select("id")
     .single();
 
-  if (!progError && program) {
-    await admin.from("card_templates").insert({
-      business_id: business.id,
-      program_id: program.id,
-      schema_version: cardConfig.schemaVersion,
-      config: cardConfig,
-      is_active: true,
+  if (progError || !program) {
+    logEvent("error", "signup.program_insert_failed", {
+      code: progError?.code,
+      message: progError?.message,
     });
+    await admin.from("businesses").delete().eq("id", business.id);
+    await admin.auth.admin.deleteUser(userId);
+    return NextResponse.json(
+      { error: { message: "Failed to provision the loyalty programme." } },
+      { status: 500 }
+    );
+  }
+
+  const { error: templateError } = await admin.from("card_templates").insert({
+    business_id: business.id,
+    program_id: program.id,
+    schema_version: cardConfig.schemaVersion,
+    config: cardConfig,
+    is_active: true,
+  });
+
+  if (templateError) {
+    logEvent("error", "signup.template_insert_failed", {
+      code: templateError.code,
+      message: templateError.message,
+    });
+    await admin.from("businesses").delete().eq("id", business.id);
+    await admin.auth.admin.deleteUser(userId);
+    return NextResponse.json(
+      { error: { message: "Failed to provision the loyalty card design." } },
+      { status: 500 }
+    );
   }
 
   await Promise.all([
@@ -408,14 +489,32 @@ export async function POST(req: NextRequest) {
   }
 
   const hasSession = Boolean(signUpData.session);
-  const hubQrUrl = `${origin}/b/${encodeURIComponent(publicQrCode)}`;
-  const qrDataUrl = hasSession
-    ? await QRCode.toDataURL(hubQrUrl, {
-        width: 320,
-        margin: 2,
-        errorCorrectionLevel: "M",
-      })
-    : undefined;
+  const hubUrl = `${origin}/b/${encodeURIComponent(publicQrCode)}`;
+  const enrollToken = createSignedQrToken({
+    kind: "enroll",
+    businessId: business.id,
+    programId: program.id,
+  });
+  const enrollUrl = `${origin}/enroll?token=${encodeURIComponent(enrollToken)}`;
+
+  const [hubQr, enrollmentQr] = hasSession
+    ? await Promise.all([
+        ensureQrAsset({
+          businessId: business.id,
+          kind: "hub",
+          referenceId: qrRow.id,
+          targetUrl: hubUrl,
+          reuseStoredTarget: () => false,
+        }),
+        ensureQrAsset({
+          businessId: business.id,
+          kind: "enrollment",
+          referenceId: program.id,
+          targetUrl: enrollUrl,
+          reuseStoredTarget: () => false,
+        }),
+      ])
+    : [null, null];
 
   return NextResponse.json(
     {
@@ -424,7 +523,15 @@ export async function POST(req: NextRequest) {
       businessSlug: slug,
       email: normalizedEmail,
       verificationRequired: !hasSession,
-      ...(hasSession ? { enrollUrl: hubQrUrl, qrDataUrl } : {}),
+      ...(hasSession && hubQr && enrollmentQr
+        ? {
+            enrollUrl: enrollmentQr.targetUrl,
+            qrUrl: enrollmentQr.publicUrl,
+            qrDataUrl: enrollmentQr.publicUrl,
+            hubUrl: hubQr.targetUrl,
+            hubQrUrl: hubQr.publicUrl,
+          }
+        : {}),
     },
     { status: 201 }
   );

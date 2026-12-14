@@ -6,6 +6,8 @@ import { requireBusinessMembership } from "@/domains/businesses/authz";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getLocalDb, newUuid } from "@/lib/db/local-sqlite";
+import { getLocalDataDir } from "@/lib/db/data-dir";
+import { isSafeQrId } from "@/lib/qr/paths";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 const ALLOWED_TYPES: Record<string, string> = {
@@ -36,6 +38,9 @@ export async function POST(
   context: { params: Promise<{ businessId: string }> }
 ) {
   const { businessId } = await context.params;
+  if (!isSafeQrId(businessId)) {
+    return NextResponse.json({ error: "Invalid business id" }, { status: 400 });
+  }
   const auth = await requireBusinessMembership(businessId, ["owner", "manager"]);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -81,7 +86,7 @@ export async function POST(
   const logoUrl = `/api/businesses/${businessId}/logo?file=${encodeURIComponent(fileName)}`;
 
   if (!isSupabaseConfigured()) {
-    const dir = path.join(process.cwd(), ".data", "logos", businessId);
+    const dir = path.join(getLocalDataDir(), "logos", businessId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, fileName), buffer);
 
@@ -139,6 +144,10 @@ export async function GET(
   const { businessId } = await context.params;
   const fileParam = req.nextUrl.searchParams.get("file") || "";
 
+  if (!isSafeQrId(businessId)) {
+    return NextResponse.json({ error: "Invalid business id" }, { status: 400 });
+  }
+
   if (!/^[a-zA-Z0-9_-]+\.(png|jpg|webp)$/.test(fileParam)) {
     return NextResponse.json({ error: "Invalid logo file parameter" }, { status: 400 });
   }
@@ -148,7 +157,11 @@ export async function GET(
     ext === "png" ? "image/png" : ext === "jpg" ? "image/jpeg" : "image/webp";
 
   if (!isSupabaseConfigured()) {
-    const filePath = path.join(process.cwd(), ".data", "logos", businessId, fileParam);
+    const baseDir = path.resolve(getLocalDataDir(), "logos", businessId);
+    const filePath = path.resolve(baseDir, fileParam);
+    if (!filePath.startsWith(baseDir + path.sep)) {
+      return NextResponse.json({ error: "Invalid logo file path" }, { status: 400 });
+    }
     try {
       const data = readFileSync(filePath);
       return new NextResponse(data, {

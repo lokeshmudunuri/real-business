@@ -126,6 +126,7 @@ export default function StaffCounterPage() {
         ? new URLSearchParams(window.location.search).get("code") || ""
         : "";
     if (initialCode) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- prefill from the scanned QR URL
       setQrInput(initialCode);
     }
 

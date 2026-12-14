@@ -2,15 +2,25 @@ import { NextRequest, NextResponse } from "next/server";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSignedQrToken } from "@/lib/security/qr-token";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 import { getLocalDb } from "@/lib/db/local-sqlite";
 import { getWalletIntegrationStatus } from "@/domains/wallet_integrations";
 
 const NO_STORE = { "Cache-Control": "no-store, no-cache, must-revalidate" };
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ publicCode: string }> }
 ) {
+  const rl = await checkRateLimit(`hub:${getClientIp(req)}`, 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please try again in a minute." },
+      { status: 429, headers: { ...NO_STORE, "Retry-After": "60" } }
+    );
+  }
+
   const { publicCode } = await context.params;
   if (!publicCode || publicCode.length < 8) {
     return NextResponse.json({ error: "Invalid business QR code" }, { status: 400, headers: NO_STORE });
@@ -36,10 +46,17 @@ export async function GET(
 
     const biz = db
       .prepare(
-        `SELECT name, category, logo_url, google_reviews_url, website_url, menu_url, contact_phone, contact_email, description
+        `SELECT name, category, status, logo_url, google_reviews_url, website_url, menu_url, contact_phone, contact_email, description
          FROM businesses WHERE id = ?`
       )
       .get(qrRow.business_id) as Record<string, unknown> | undefined;
+
+    if (biz?.status === "suspended") {
+      return NextResponse.json(
+        { error: "This business is temporarily unavailable.", suspended: true },
+        { status: 410, headers: NO_STORE }
+      );
+    }
 
     const location = db
       .prepare(
@@ -100,7 +117,7 @@ export async function GET(
     admin
       .from("businesses")
       .select(
-        "name, category, logo_url, google_reviews_url, website_url, menu_url, contact_phone, contact_email, description"
+        "name, category, status, logo_url, google_reviews_url, website_url, menu_url, contact_phone, contact_email, description"
       )
       .eq("id", qrRow.business_id)
       .single(),
@@ -126,6 +143,13 @@ export async function GET(
     return NextResponse.json(
       { error: "Loyalty programme unavailable" },
       { status: 404, headers: NO_STORE }
+    );
+  }
+
+  if ((biz as { status?: string }).status === "suspended") {
+    return NextResponse.json(
+      { error: "This business is temporarily unavailable.", suspended: true },
+      { status: 410, headers: NO_STORE }
     );
   }
 

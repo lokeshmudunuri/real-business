@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 
 const placesQuerySchema = z.object({
   query: z.string().trim().min(2).max(120),
 });
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const rl = checkRateLimit(`places:${ip}`, 30, 60_000);
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`places:${ip}`, 30, 60_000);
   if (!rl.allowed) {
     return NextResponse.json({ places: [] }, { status: 429 });
   }

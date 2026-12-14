@@ -2,18 +2,23 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "fs";
 import path from "path";
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "crypto";
+import { getLocalDataDir } from "@/lib/db/data-dir";
 
 let dbInstance: DatabaseSync | null = null;
 
 export function getLocalDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
 
-  const dataDir = path.join(process.cwd(), ".data");
+  const dataDir = getLocalDataDir();
   mkdirSync(dataDir, { recursive: true });
   const dbPath = path.join(dataDir, "loyalty.db");
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
+  // Wait for concurrent writers instead of failing a customer enrollment with
+  // "database is locked" during busy periods.
+  db.exec("PRAGMA busy_timeout = 10000;");
+  db.exec("PRAGMA synchronous = NORMAL;");
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS local_users (
@@ -51,6 +56,19 @@ export function getLocalDb(): DatabaseSync {
       created_by TEXT,
       revoked_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS qr_assets (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      reference_id TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      public_url TEXT NOT NULL,
+      storage_path TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (kind, reference_id)
     );
 
     CREATE TABLE IF NOT EXISTS business_users (
@@ -251,6 +269,69 @@ export function getLocalDb(): DatabaseSync {
       db.exec(sql);
     } catch {
       // Column already exists
+    }
+  }
+
+  // Keep only the newest active QR code per business before adding the
+  // partial unique index that prevents two active QR codes being created
+  // by concurrent requests.
+  try {
+    db.exec(`
+      UPDATE business_qr_codes
+      SET status = 'revoked', revoked_at = datetime('now')
+      WHERE status = 'active'
+        AND id NOT IN (
+          SELECT id FROM (
+            SELECT id, ROW_NUMBER() OVER (
+              PARTITION BY business_id ORDER BY created_at DESC, id DESC
+            ) AS rn
+            FROM business_qr_codes
+            WHERE status = 'active'
+          )
+          WHERE rn = 1
+        );
+    `);
+  } catch {
+    // Older SQLite builds without window function support
+  }
+
+  const safeIndexes = [
+    // One active public QR per business; concurrent GET/regenerate requests
+    // can no longer create duplicates.
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_business_qr_codes_one_active
+       ON business_qr_codes (business_id) WHERE status = 'active'`,
+    // Mirror the production Supabase uniqueness guarantees so a double-tap
+    // or parallel enrollment cannot create duplicate customers/cards.
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_business_email
+       ON customers (business_id, lower(email)) WHERE email IS NOT NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_business_phone
+       ON customers (business_id, phone) WHERE phone IS NOT NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_cards_business_customer_program
+       ON customer_cards (business_id, customer_id, program_id)`,
+    // Dashboard / staff query indexes.
+    `CREATE INDEX IF NOT EXISTS idx_loyalty_transactions_business_created
+       ON loyalty_transactions (business_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_customer_cards_business_created
+       ON customer_cards (business_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_customers_business_created
+       ON customers (business_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_rewards_card_status
+       ON rewards (customer_card_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_redemptions_business
+       ON redemptions (business_id, redeemed_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_qr_assets_lookup
+       ON qr_assets (business_id, kind, reference_id)`,
+  ];
+  for (const sql of safeIndexes) {
+    try {
+      db.exec(sql);
+    } catch (err) {
+      // Pre-existing local data may contain duplicates. The application-level
+      // checks still prevent new duplicates; log so the operator can clean up.
+      console.warn(
+        "[local-sqlite] index not created:",
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 

@@ -140,6 +140,7 @@ export default function SignupPage() {
   useEffect(() => {
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- browser timezone is only known on the client
       if (tz) setTimezone(tz);
     } catch {
       // ignore

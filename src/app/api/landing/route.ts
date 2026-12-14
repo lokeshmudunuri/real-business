@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { landingAttributionSchema } from "@/domains/identity/schema";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getLocalDb, newUuid } from "@/lib/db/local-sqlite";
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const rl = checkRateLimit(`landing:${ip}`, 30, 60_000);
+  const ip = getClientIp(req);
+  const rl = await checkRateLimit(`landing:${ip}`, 30, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many requests" },

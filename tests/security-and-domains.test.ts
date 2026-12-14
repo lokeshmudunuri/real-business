@@ -64,10 +64,10 @@ describe("QR Token Security", () => {
 describe("Rate Limiter", () => {
   beforeEach(() => clearRateLimitStore());
 
-  it("enforces request caps within window", () => {
-    expect(checkRateLimit("enroll:1.2.3.4", 2, 60_000).allowed).toBe(true);
-    expect(checkRateLimit("enroll:1.2.3.4", 2, 60_000).allowed).toBe(true);
-    expect(checkRateLimit("enroll:1.2.3.4", 2, 60_000).allowed).toBe(false);
+  it("enforces request caps within window", async () => {
+    expect((await checkRateLimit("enroll:1.2.3.4", 2, 60_000)).allowed).toBe(true);
+    expect((await checkRateLimit("enroll:1.2.3.4", 2, 60_000)).allowed).toBe(true);
+    expect((await checkRateLimit("enroll:1.2.3.4", 2, 60_000)).allowed).toBe(false);
   });
 });
 

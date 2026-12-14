@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyCardTokenSchema } from "@/domains/transactions/schema";
 import { requireBusinessMembership } from "@/domains/businesses/authz";
 import { verifySignedQrToken } from "@/lib/security/qr-token";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getLocalDb } from "@/lib/db/local-sqlite";
@@ -26,6 +28,20 @@ export async function POST(req: NextRequest) {
   const auth = await requireBusinessMembership(businessId);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
+  // Card codes are short and human-typable, so bound failed lookups per staff
+  // member/IP to stop scripted enumeration.
+  const verifyLimit = await checkRateLimit(
+    `verify-card:${auth.membership.userId}:${getClientIp(req)}`,
+    30,
+    60_000
+  );
+  if (!verifyLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many card lookups. Please wait a minute." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
   }
 
   let cardIdFilter: string | null = null;

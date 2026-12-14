@@ -23,7 +23,7 @@ export async function POST(
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
-  const rl = checkRateLimit(`notify:${businessId}`, 30, 60_000);
+  const rl = await checkRateLimit(`notify:${businessId}`, 30, 60_000);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Notification rate limit exceeded" }, { status: 429 });
   }

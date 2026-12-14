@@ -2,9 +2,24 @@ import { NextRequest, NextResponse } from "next/server";
 import { inviteStaffSchema } from "@/domains/identity/schema";
 import { requireBusinessMembership } from "@/domains/businesses/authz";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
+import { isSupabaseConfigured } from "@/lib/env";
+import { getPublicOrigin } from "@/lib/http/public-origin";
 import { getLocalDb, hashPassword, newUuid } from "@/lib/db/local-sqlite";
 import { randomBytes } from "crypto";
+
+async function findSupabaseUserByEmail(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  email: string
+) {
+  for (let page = 1; page <= 20; page++) {
+    const { data } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+    const users = data?.users ?? [];
+    const found = users.find((u) => u.email?.toLowerCase() === email);
+    if (found) return found;
+    if (users.length < 1000) break;
+  }
+  return null;
+}
 
 export async function POST(
   req: NextRequest,
@@ -37,19 +52,42 @@ export async function POST(
 
   const email = parsed.data.email.toLowerCase();
 
+  // Managers may add staff, but only an owner may grant manager access.
+  if (auth.membership.role === "manager" && parsed.data.role === "manager") {
+    return NextResponse.json(
+      { error: "Only the business owner can invite managers." },
+      { status: 403 }
+    );
+  }
+
   if (!isSupabaseConfigured()) {
     const db = getLocalDb();
     let userRow = db
       .prepare("SELECT id FROM local_users WHERE email = ?")
       .get(email) as { id: string } | undefined;
 
+    let temporaryPassword: string | undefined;
     if (!userRow) {
       const uid = newUuid();
-      const tempPass = randomBytes(12).toString("hex");
+      temporaryPassword = randomBytes(9).toString("base64url");
       db.prepare(
         "INSERT INTO local_users (id, email, password_hash, full_name) VALUES (?, ?, ?, ?)"
-      ).run(uid, email, hashPassword(tempPass), parsed.data.displayName);
+      ).run(uid, email, hashPassword(temporaryPassword), parsed.data.displayName);
       userRow = { id: uid };
+    }
+
+    // An invite must never demote an existing owner. Role changes for owners
+    // require an explicit ownership-transfer flow, which this endpoint is not.
+    const existingMember = db
+      .prepare(
+        "SELECT role FROM business_users WHERE business_id = ? AND user_id = ?"
+      )
+      .get(businessId, userRow.id) as { role: string } | undefined;
+    if (existingMember?.role === "owner") {
+      return NextResponse.json(
+        { error: "The business owner's role cannot be changed." },
+        { status: 403 }
+      );
     }
 
     db.prepare(
@@ -75,29 +113,69 @@ export async function POST(
       JSON.stringify({ email, role: parsed.data.role })
     );
 
-    return NextResponse.json({ ok: true, email, role: parsed.data.role }, { status: 201 });
+    return NextResponse.json(
+      {
+        ok: true,
+        email,
+        role: parsed.data.role,
+        ...(temporaryPassword ? { temporaryPassword } : {}),
+      },
+      { status: 201 }
+    );
   }
 
   const admin = createSupabaseAdminClient();
-  const { data: inviteData, error: inviteError } =
-    await admin.auth.admin.inviteUserByEmail(email, {
-      redirectTo: `${getAppUrl()}/auth/callback?next=/staff`,
-      data: { full_name: parsed.data.displayName },
-    });
 
-  let userId = inviteData?.user?.id;
-  if (inviteError && !userId) {
-    const { data: existingList } = await admin.auth.admin.listUsers();
-    const found = existingList?.users?.find(
-      (u) => u.email?.toLowerCase() === email
+  // Check by email before sending an invite so a manager cannot trigger an
+  // owner-demotion attempt (and so we don't spend an email on it).
+  const { data: existingByEmail } = await admin
+    .from("business_users")
+    .select("user_id, role")
+    .eq("business_id", businessId)
+    .eq("email", email)
+    .maybeSingle();
+
+  if (existingByEmail?.role === "owner") {
+    return NextResponse.json(
+      { error: "The business owner's role cannot be changed." },
+      { status: 403 }
     );
-    if (!found) {
-      return NextResponse.json(
-        { error: inviteError.message || "Could not invite staff user" },
-        { status: 400 }
-      );
+  }
+
+  let userId = existingByEmail?.user_id as string | undefined;
+  if (!userId) {
+    const { data: inviteData, error: inviteError } =
+      await admin.auth.admin.inviteUserByEmail(email, {
+        redirectTo: `${getPublicOrigin(req)}/auth/callback?next=/staff`,
+        data: { full_name: parsed.data.displayName },
+      });
+
+    userId = inviteData?.user?.id;
+    if (inviteError && !userId) {
+      const found = await findSupabaseUserByEmail(admin, email);
+      if (!found) {
+        return NextResponse.json(
+          { error: inviteError.message || "Could not invite staff user" },
+          { status: 400 }
+        );
+      }
+      userId = found.id;
     }
-    userId = found.id;
+  }
+
+  // Catch a member whose stored email differs from their auth email.
+  const { data: existingByUser } = await admin
+    .from("business_users")
+    .select("role")
+    .eq("business_id", businessId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (existingByUser?.role === "owner") {
+    return NextResponse.json(
+      { error: "The business owner's role cannot be changed." },
+      { status: 403 }
+    );
   }
 
   const { error: upsertErr } = await admin.from("business_users").upsert(

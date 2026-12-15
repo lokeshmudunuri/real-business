@@ -388,6 +388,31 @@ export function CardBuilder({
           />
         </label>
 
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-zinc-800">
+              Halfway reward (optional)
+            </label>
+            <Input
+              value={value.halfwayRewardTitle ?? ""}
+              maxLength={60}
+              onChange={(e) => patch({ halfwayRewardTitle: e.target.value })}
+              placeholder="e.g. Free cookie at 50%"
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-zinc-800">
+              Customer-facing message (optional)
+            </label>
+            <Input
+              value={value.customerMessage ?? ""}
+              maxLength={160}
+              onChange={(e) => patch({ customerMessage: e.target.value })}
+              placeholder="e.g. Show this card on every visit!"
+            />
+          </div>
+        </div>
+
         {onSave ? (
           <Button onClick={onSave} disabled={saving} size="lg" className="w-full">
             {saving ? "Saving…" : saveLabel}

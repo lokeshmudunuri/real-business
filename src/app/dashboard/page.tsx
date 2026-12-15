@@ -9,6 +9,7 @@ import {
   ExternalLink,
   LayoutDashboard,
   LogOut,
+  Mail,
   Printer,
   QrCode,
   Search,
@@ -47,6 +48,8 @@ interface DashboardPayload {
     totalCustomers: number;
     totalStampsAwarded: number;
     totalRewardsRedeemed: number;
+    repeatCustomers?: number;
+    activeLast30Days?: number;
   };
   recentActivity: Array<{
     id: string;
@@ -77,7 +80,7 @@ interface DashboardPayload {
   }>;
 }
 
-type Tab = "overview" | "card" | "customers" | "staff";
+type Tab = "overview" | "card" | "customers" | "messages" | "staff";
 
 export default function DashboardPage() {
   const [memberships, setMemberships] = useState<
@@ -114,6 +117,22 @@ export default function DashboardPage() {
   const [profileEmail, setProfileEmail] = useState("");
   const [profileAddress, setProfileAddress] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [notifLogs, setNotifLogs] = useState<
+    Array<{
+      id: string;
+      channel: string;
+      subject: string;
+      status: string;
+      created_at: string;
+      full_name?: string;
+      customers?: { full_name: string; email: string | null } | null;
+    }>
+  >([]);
+  const [resendConfigured, setResendConfigured] = useState(false);
+  const [msgCustomerId, setMsgCustomerId] = useState("");
+  const [msgSubject, setMsgSubject] = useState("");
+  const [msgBody, setMsgBody] = useState("");
+  const [sendingMsg, setSendingMsg] = useState(false);
 
   useEffect(() => {
     fetch("/api/me/businesses")
@@ -134,11 +153,17 @@ export default function DashboardPage() {
 
   async function loadDashboard(bid: string, q = "") {
     if (!bid) return;
-    const [dashRes, qrRes, hubRes] = await Promise.all([
+    const [dashRes, qrRes, hubRes, notifRes] = await Promise.all([
       fetch(`/api/businesses/${bid}/dashboard?q=${encodeURIComponent(q)}`),
       fetch(`/api/businesses/${bid}/enrollment-qr`),
       fetch(`/api/businesses/${bid}/qr-hub`),
+      fetch(`/api/businesses/${bid}/notifications`),
     ]);
+    if (notifRes.ok) {
+      const nj = await notifRes.json();
+      setNotifLogs(nj.logs ?? []);
+      setResendConfigured(Boolean(nj.resendConfigured));
+    }
     if (dashRes.ok) {
       const json: DashboardPayload = await dashRes.json();
       setData(json);
@@ -300,6 +325,12 @@ export default function DashboardPage() {
 
           <div className="flex items-center gap-2">
             <Link
+              href="/account"
+              className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-50"
+            >
+              Account
+            </Link>
+            <Link
               href="/staff"
               className="rounded-xl bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
             >
@@ -320,6 +351,7 @@ export default function DashboardPage() {
               ["overview", "Overview", LayoutDashboard],
               ["card", "Card Builder", CreditCard],
               ["customers", "Customers", Users],
+              ["messages", "Messages", Mail],
               ["staff", "Staff & Profile", QrCode],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -347,7 +379,7 @@ export default function DashboardPage() {
 
         {tab === "overview" && data ? (
           <div className="space-y-8">
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <div className="rounded-2xl border border-zinc-200 bg-white p-6">
                 <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
                   Enrolled Customers
@@ -368,6 +400,27 @@ export default function DashboardPage() {
                 </p>
                 <p className="mt-2 text-3xl font-extrabold">
                   {data.metrics.totalRewardsRedeemed}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+                <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Repeat Visitors
+                </p>
+                <p className="mt-2 text-3xl font-extrabold">
+                  {data.metrics.repeatCustomers ?? 0}
+                </p>
+                <p className="mt-1 text-xs text-zinc-500">
+                  {data.metrics.totalCustomers > 0
+                    ? `${Math.round(((data.metrics.repeatCustomers ?? 0) / data.metrics.totalCustomers) * 100)}% repeat rate`
+                    : "0% repeat rate"}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-zinc-200 bg-white p-6">
+                <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  Active (30d)
+                </p>
+                <p className="mt-2 text-3xl font-extrabold">
+                  {data.metrics.activeLast30Days ?? 0}
                 </p>
               </div>
             </div>
@@ -538,6 +591,123 @@ export default function DashboardPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "messages" && data ? (
+          <div className="grid gap-6 md:grid-cols-2">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-bold">Send Customer Message</h2>
+                <p className="mt-1 text-xs text-zinc-500">
+                  {resendConfigured
+                    ? "Email delivery is active via Resend. Unsubscribed customers are automatically skipped."
+                    : "Resend API is not configured — emails will be queued safely in notification_logs."}
+                </p>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!businessId || !msgCustomerId) return;
+                  setSendingMsg(true);
+                  setStatusMessage(null);
+                  const res = await fetch(
+                    `/api/businesses/${businessId}/notifications`,
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        customerId: msgCustomerId,
+                        channel: "email",
+                        subject: msgSubject,
+                        message: msgBody,
+                        dedupeKey: `dash-${msgCustomerId}-${Date.now()}`,
+                      }),
+                    }
+                  );
+                  const j = await res.json().catch(() => null);
+                  setSendingMsg(false);
+                  if (res.ok) {
+                    setStatusMessage(`Message status: ${j?.status || "queued"}`);
+                    setMsgSubject("");
+                    setMsgBody("");
+                    loadDashboard(businessId, search);
+                  } else {
+                    setStatusMessage(j?.error || "Failed to queue message.");
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-zinc-500">
+                    Customer
+                  </label>
+                  <select
+                    required
+                    value={msgCustomerId}
+                    onChange={(e) => setMsgCustomerId(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-zinc-200 px-3 text-sm"
+                  >
+                    <option value="">Select a customer…</option>
+                    {data.customers.map((c) => (
+                      <option key={c.customers.id} value={c.customers.id}>
+                        {c.customers.full_name} ({c.customers.email || c.card_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-zinc-500">
+                    Subject
+                  </label>
+                  <Input
+                    required
+                    value={msgSubject}
+                    onChange={(e) => setMsgSubject(e.target.value)}
+                    placeholder="e.g. You are 1 stamp away from a free coffee!"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-zinc-500">
+                    Message
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={msgBody}
+                    onChange={(e) => setMsgBody(e.target.value)}
+                    placeholder="Write a short reminder or reward announcement…"
+                    className="w-full rounded-xl border border-zinc-200 p-3 text-sm"
+                  />
+                </div>
+                <Button type="submit" disabled={sendingMsg} className="w-full">
+                  {sendingMsg ? "Sending…" : resendConfigured ? "Send Email" : "Queue Message"}
+                </Button>
+              </form>
+            </div>
+
+            <div className="rounded-2xl border border-zinc-200 bg-white p-6 space-y-4">
+              <h2 className="text-base font-bold">Recent Notification Log</h2>
+              {notifLogs.length === 0 ? (
+                <p className="text-sm text-zinc-500">No messages sent or queued yet.</p>
+              ) : (
+                <ul className="divide-y divide-zinc-100 text-sm">
+                  {notifLogs.map((log) => (
+                    <li key={log.id} className="flex items-center justify-between py-2.5 gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold">{log.subject}</p>
+                        <p className="truncate text-xs text-zinc-500">
+                          {log.customers?.full_name || log.full_name || "Customer"} ·{" "}
+                          {log.channel}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-semibold">
+                        {log.status}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
         ) : null}

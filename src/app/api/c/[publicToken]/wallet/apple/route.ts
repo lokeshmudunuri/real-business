@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { getPublicOrigin } from "@/lib/http/public-origin";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { getClientIp } from "@/lib/security/client-ip";
 import { isAppleWalletConfigured, isSupabaseConfigured } from "@/lib/env";
 import { generateAppleWalletPass } from "@/domains/wallet_integrations";
 import { createSignedQrToken } from "@/lib/security/qr-token";
@@ -11,6 +13,10 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ publicToken: string }> }
 ) {
+  const rl = await checkRateLimit(`wallet:${getClientIp(req)}`, 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+  }
   if (!isAppleWalletConfigured()) {
     return NextResponse.json(
       {

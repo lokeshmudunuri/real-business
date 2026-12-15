@@ -16,6 +16,9 @@
 # next.js
 /# local sqlite
 .data/
+.data-test/
+.backups/
+.playwright-mcp/
 .next/
 /out/
 

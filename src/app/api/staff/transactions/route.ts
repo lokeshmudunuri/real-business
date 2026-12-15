@@ -151,6 +151,34 @@ export async function POST(req: NextRequest) {
             "INSERT INTO rewards (id, business_id, customer_card_id, program_id, title, status) VALUES (?, ?, ?, ?, ?, 'unlocked')"
           ).run(unlockedRewardId, businessId, card.id, program.id, program.reward_title);
         }
+      } else if (isStamps) {
+        const tplRow = db
+          .prepare(
+            "SELECT config FROM card_templates WHERE business_id = ? AND is_active = 1 LIMIT 1"
+          )
+          .get(businessId) as { config: string } | undefined;
+        let halfwayTitle = "";
+        if (tplRow) {
+          try {
+            const parsedCfg = JSON.parse(tplRow.config) as { halfwayRewardTitle?: string };
+            halfwayTitle = parsedCfg.halfwayRewardTitle?.trim() || "";
+          } catch {}
+        }
+        const halfwayThreshold = Math.ceil(program.stamps_required / 2);
+        if (halfwayTitle && newStamps >= halfwayThreshold) {
+          const existingHalfway = db
+            .prepare(
+              "SELECT id FROM rewards WHERE customer_card_id = ? AND business_id = ? AND title = ? AND status = 'unlocked' LIMIT 1"
+            )
+            .get(card.id, businessId, halfwayTitle) as { id: string } | undefined;
+          if (!existingHalfway) {
+            const halfwayId = newUuid();
+            db.prepare(
+              "INSERT INTO rewards (id, business_id, customer_card_id, program_id, title, status) VALUES (?, ?, ?, ?, ?, 'unlocked')"
+            ).run(halfwayId, businessId, card.id, program.id, halfwayTitle);
+            unlockedRewardId = halfwayId;
+          }
+        }
       }
 
       db.prepare(
@@ -223,6 +251,55 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  let unlockedRewardId = row.unlocked_reward_id;
+  if (!unlockedRewardId && row.stamp_balance > 0) {
+    const { data: tplData } = await admin
+      .from("card_templates")
+      .select("config")
+      .eq("business_id", businessId)
+      .eq("is_active", true)
+      .maybeSingle();
+    const halfwayTitle =
+      (tplData?.config as { halfwayRewardTitle?: string } | null)?.halfwayRewardTitle?.trim() || "";
+    const { data: progData } = await admin
+      .from("loyalty_programs")
+      .select("id, stamps_required")
+      .eq("business_id", businessId)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (
+      halfwayTitle &&
+      progData &&
+      row.stamp_balance >= Math.ceil(progData.stamps_required / 2) &&
+      row.stamp_balance < progData.stamps_required
+    ) {
+      const { data: existingHalfway } = await admin
+        .from("rewards")
+        .select("id")
+        .eq("customer_card_id", customerCardId)
+        .eq("business_id", businessId)
+        .eq("title", halfwayTitle)
+        .eq("status", "unlocked")
+        .maybeSingle();
+      if (!existingHalfway) {
+        const { data: insertedHalfway } = await admin
+          .from("rewards")
+          .insert({
+            business_id: businessId,
+            customer_card_id: customerCardId,
+            program_id: progData.id,
+            title: halfwayTitle,
+            status: "unlocked",
+          })
+          .select("id")
+          .single();
+        if (insertedHalfway?.id) {
+          unlockedRewardId = insertedHalfway.id;
+        }
+      }
+    }
+  }
+
   let walletSynced = false;
   if (isGoogleWalletConfigured()) {
     const { data: gPass } = await admin
@@ -263,7 +340,7 @@ export async function POST(req: NextRequest) {
       transactionId: row.transaction_id,
       stampBalance: row.stamp_balance,
       pointsBalance: row.points_balance,
-      unlockedRewardId: row.unlocked_reward_id,
+      unlockedRewardId,
       walletSynced,
     },
     { status: 201, headers: NO_STORE }

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
+import { getPublicOrigin } from "@/lib/http/public-origin";
+import { isSupabaseConfigured } from "@/lib/env";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { getClientIp } from "@/lib/security/client-ip";
 
@@ -39,7 +40,7 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = await createSupabaseServerClient();
-  const origin = req.nextUrl.origin || getAppUrl();
+  const origin = getPublicOrigin(req);
   const { error } = await supabase.auth.resend({
     type: "signup",
     email: parsed.data.email.toLowerCase(),

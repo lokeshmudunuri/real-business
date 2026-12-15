@@ -139,6 +139,20 @@ export async function GET(
         totalCustomers: customersCount,
         totalStampsAwarded: stampsRow.s,
         totalRewardsRedeemed: redemptionsCount,
+        repeatCustomers: (
+          db
+            .prepare(
+              "SELECT COUNT(*) as c FROM customer_cards WHERE business_id = ? AND lifetime_stamps >= 2"
+            )
+            .get(businessId) as { c: number }
+        ).c,
+        activeLast30Days: (
+          db
+            .prepare(
+              "SELECT COUNT(DISTINCT customer_card_id) as c FROM loyalty_transactions WHERE business_id = ? AND created_at >= datetime('now', '-30 days')"
+            )
+            .get(businessId) as { c: number }
+        ).c,
       },
       recentActivity: recentRows.map((r) => ({
         id: r.id,
@@ -290,12 +304,34 @@ export async function GET(
     .limit(25);
 
   if (search) {
-    customerQuery = customerQuery.or(
-      `card_code.ilike.%${search}%,customers.full_name.ilike.%${search}%,customers.email.ilike.%${search}%`
-    );
+    const safeSearch = search.replace(/[(),.%\\]/g, "");
+    if (safeSearch) {
+      customerQuery = customerQuery.or(
+        `card_code.ilike.%${safeSearch}%,customers.full_name.ilike.%${safeSearch}%,customers.email.ilike.%${safeSearch}%`
+      );
+    }
   }
 
-  const { data: customers } = await customerQuery;
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const [{ data: customers }, { count: repeatCustomers }, { data: recent30dRows }] =
+    await Promise.all([
+      customerQuery,
+      admin
+        .from("customer_cards")
+        .select("*", { count: "exact", head: true })
+        .eq("business_id", businessId)
+        .gte("lifetime_stamps", 2),
+      admin
+        .from("loyalty_transactions")
+        .select("customer_card_id")
+        .eq("business_id", businessId)
+        .gte("created_at", since30d)
+        .limit(1000),
+    ]);
+
+  const activeLast30Days = new Set(
+    (recent30dRows ?? []).map((r) => r.customer_card_id)
+  ).size;
 
   return NextResponse.json(
     {
@@ -306,6 +342,8 @@ export async function GET(
         totalCustomers: customersCount,
         totalStampsAwarded,
         totalRewardsRedeemed: redemptionsCount,
+        repeatCustomers: repeatCustomers ?? 0,
+        activeLast30Days,
       },
       recentActivity: recentActivity ?? [],
       customers: customers ?? [],

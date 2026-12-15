@@ -8,6 +8,10 @@ import { Input } from "@/components/ui/input";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
+  const [mode, setMode] = useState<"link" | "otp">("link");
+  const [otpSent, setOtpSent] = useState(false);
+  const [code, setCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -19,16 +23,48 @@ export default function ForgotPasswordPage() {
     setMessage(null);
 
     try {
-      const res = await fetch("/api/auth/forgot-password", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json?.error || "Could not send password reset email.");
+      if (mode === "link") {
+        const res = await fetch("/api/auth/forgot-password", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          setError(json?.error || "Could not send password reset email.");
+        } else {
+          setMessage("If an account exists for that email, a reset link has been sent.");
+        }
+      } else if (!otpSent) {
+        const res = await fetch("/api/auth/otp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: "send", email, purpose: "reset" }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          setError(json?.error || "Could not send verification code.");
+        } else {
+          setOtpSent(true);
+          setMessage(json?.message || "Verification code sent.");
+        }
       } else {
-        setMessage("If an account exists for that email, a reset link has been sent.");
+        const res = await fetch("/api/auth/otp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_and_reset",
+            email,
+            code,
+            newPassword,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          setError(json?.error || "Could not verify code.");
+        } else {
+          setMessage(json?.message || "Password updated. You can now sign in.");
+        }
       }
     } catch {
       setError("Network error. Please try again.");
@@ -49,8 +85,37 @@ export default function ForgotPasswordPage() {
       <div className="w-full max-w-md rounded-3xl border border-zinc-200 bg-white p-8 shadow-sm">
         <h1 className="text-2xl font-extrabold tracking-tight">Reset your password</h1>
         <p className="mt-1 text-sm text-zinc-500">
-          Enter your work email and we will send you a recovery link.
+          Choose a recovery link or a 6-digit email verification code.
         </p>
+
+        <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-zinc-100 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => {
+              setMode("link");
+              setError(null);
+              setMessage(null);
+            }}
+            className={`rounded-lg py-2 cursor-pointer ${
+              mode === "link" ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"
+            }`}
+          >
+            Reset Link
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("otp");
+              setError(null);
+              setMessage(null);
+            }}
+            className={`rounded-lg py-2 cursor-pointer ${
+              mode === "otp" ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"
+            }`}
+          >
+            6-Digit Email Code
+          </button>
+        </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <Input
@@ -60,6 +125,26 @@ export default function ForgotPasswordPage() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="owner@business.com"
           />
+
+          {mode === "otp" && otpSent ? (
+            <>
+              <Input
+                required
+                maxLength={6}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="6-digit verification code"
+              />
+              <Input
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 8 characters)"
+              />
+            </>
+          ) : null}
 
           {error ? (
             <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700">
@@ -74,7 +159,13 @@ export default function ForgotPasswordPage() {
           ) : null}
 
           <Button type="submit" size="lg" className="w-full" disabled={loading}>
-            {loading ? "Sending…" : "Send reset link"}
+            {loading
+              ? "Please wait…"
+              : mode === "link"
+              ? "Send reset link"
+              : otpSent
+              ? "Verify code & set password"
+              : "Send 6-digit code"}
           </Button>
         </form>
 

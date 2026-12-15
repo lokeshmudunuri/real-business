@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { motion } from "framer-motion";
+import { MotionConfig, motion } from "framer-motion";
 import { Check, Gift } from "lucide-react";
 import type { CardConfigV1 } from "@/domains/card_templates/schema";
 import { LoyaltyIcon } from "@/components/loyalty/LoyaltyIcon";
@@ -68,6 +68,7 @@ export function LoyaltyCardPreview({
       : points >= (config.pointsRewardThreshold ?? 100);
 
   return (
+    <MotionConfig reducedMotion="user">
     <motion.div
       layout
       transition={{ type: "spring", stiffness: 320, damping: 28 }}
@@ -130,23 +131,29 @@ export function LoyaltyCardPreview({
             {Array.from({ length: totalSlots }).map((_, idx) => {
               const filled = idx < activeStamps;
               const isFinal = idx === totalSlots - 1;
+              const halfwayIndex = Math.ceil(totalSlots / 2) - 1;
+              const isHalfway =
+                Boolean(config.halfwayRewardTitle?.trim()) &&
+                idx === halfwayIndex &&
+                !isFinal;
               return (
                 <motion.div
                   key={idx}
                   initial={false}
                   animate={{ scale: filled ? 1 : 0.96 }}
+                  title={isHalfway ? `Halfway reward: ${config.halfwayRewardTitle}` : undefined}
                   style={{
                     backgroundColor: filled
                       ? config.accentColor || "#a3e635"
                       : `${config.textColor}15`,
                     color: filled ? "#111827" : config.textColor,
                     borderColor:
-                      config.stampAppearance === "ring"
+                      config.stampAppearance === "ring" || isHalfway
                         ? config.accentColor || "#a3e635"
                         : `${config.textColor}25`,
                   }}
                   className={`flex aspect-square items-center justify-center rounded-full border transition-colors ${
-                    config.stampAppearance === "ring" ? "border-2" : "border"
+                    config.stampAppearance === "ring" || isHalfway ? "border-2" : "border"
                   }`}
                 >
                   {filled ? (
@@ -219,6 +226,20 @@ export function LoyaltyCardPreview({
         ) : null}
       </div>
 
+      {config.halfwayRewardTitle?.trim() || config.customerMessage?.trim() ? (
+        <div className="mt-2 space-y-1 text-[11px] opacity-80">
+          {config.halfwayRewardTitle?.trim() ? (
+            <p className="truncate">
+              <span className="font-semibold">Halfway ({Math.ceil(totalSlots / 2)}/{totalSlots}):</span>{" "}
+              {config.halfwayRewardTitle}
+            </p>
+          ) : null}
+          {config.customerMessage?.trim() ? (
+            <p className="truncate italic">{config.customerMessage}</p>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Member & QR Footer */}
       <div className="mt-4 flex items-center justify-between gap-3 pt-1">
         <div className="min-w-0">
@@ -240,5 +261,6 @@ export function LoyaltyCardPreview({
         )}
       </div>
     </motion.div>
+    </MotionConfig>
   );
 }

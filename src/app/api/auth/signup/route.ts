@@ -6,6 +6,7 @@ import {
   categoryDefaultIcon,
 } from "@/domains/card_templates/schema";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import { verifyTurnstileIfConfigured } from "@/lib/security/captcha";
 import { getClientIp } from "@/lib/security/client-ip";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -76,6 +77,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { error: { message: "Invalid JSON payload" } },
       { status: 400 }
+    );
+  }
+
+  const captcha = await verifyTurnstileIfConfigured(
+    typeof body === "object" && body !== null
+      ? (body as { turnstileToken?: string }).turnstileToken
+      : undefined,
+    ip
+  );
+  if (!captcha.ok) {
+    return NextResponse.json(
+      { error: { message: captcha.error } },
+      { status: 403 }
     );
   }
 

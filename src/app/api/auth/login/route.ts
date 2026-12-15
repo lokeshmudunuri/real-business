@@ -33,6 +33,13 @@ export async function POST(req: NextRequest) {
   }
 
   const email = parsed.data.email.toLowerCase();
+  const acctRl = await checkRateLimit(`login:acct:${email}`, 10, 60_000);
+  if (!acctRl.allowed) {
+    return NextResponse.json(
+      { error: { message: "Too many sign-in attempts for this account. Please wait a minute." } },
+      { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } }
+    );
+  }
 
   if (!isSupabaseConfigured()) {
     const db = getLocalDb();
@@ -47,10 +54,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const res = NextResponse.json({
-      ok: true,
-      user: { id: user.id, email: user.email },
-    });
+    const res = NextResponse.json(
+      {
+        ok: true,
+        user: { id: user.id, email: user.email },
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
     res.cookies.set(LOCAL_SESSION_COOKIE, createSessionToken(user.id, user.email), {
       httpOnly: true,
       sameSite: "lax",
@@ -74,11 +84,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  return NextResponse.json({
-    ok: true,
-    user: {
-      id: data.user.id,
-      email: data.user.email,
+  return NextResponse.json(
+    {
+      ok: true,
+      user: {
+        id: data.user.id,
+        email: data.user.email,
+      },
     },
-  });
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }

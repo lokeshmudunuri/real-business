@@ -3,6 +3,7 @@ import { randomBytes } from "crypto";
 import { customerEnrollmentSchema } from "@/domains/customers/schema";
 import { verifySignedQrToken } from "@/lib/security/qr-token";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import { verifyTurnstileIfConfigured } from "@/lib/security/captcha";
 import { getClientIp } from "@/lib/security/client-ip";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -39,6 +40,16 @@ export async function POST(req: NextRequest) {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+  }
+
+  const captcha = await verifyTurnstileIfConfigured(
+    typeof body === "object" && body !== null
+      ? (body as { turnstileToken?: string }).turnstileToken
+      : undefined,
+    ip
+  );
+  if (!captcha.ok) {
+    return NextResponse.json({ error: captcha.error }, { status: 403 });
   }
 
   const parsed = customerEnrollmentSchema.safeParse(body);

@@ -1,6 +1,14 @@
+import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isAppleWalletConfigured, isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+
+function tokensMatch(a: string | null | undefined, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
 
 export async function POST(
   req: NextRequest,
@@ -39,7 +47,7 @@ export async function POST(
     .eq("serial_number", serialNumber)
     .maybeSingle();
 
-  if (!pass || pass.auth_token !== token) {
+  if (!pass || !tokensMatch(pass.auth_token, token)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -81,7 +89,7 @@ export async function DELETE(
     .eq("serial_number", serialNumber)
     .maybeSingle();
 
-  if (!pass || pass.auth_token !== token) {
+  if (!pass || !tokensMatch(pass.auth_token, token)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
